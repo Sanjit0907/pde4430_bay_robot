@@ -34,6 +34,7 @@ Parameters
                                          scan time (see odom_history.py for why not TF)
     min_inliers (int, default 12)        scan points that must lie on the bay walls
     max_violations (int, default 2)      rays allowed to pass through a fitted wall
+    min_range (float, default 0.8)       ignore points closer than this (robot parts)
 """
 import math
 
@@ -169,8 +170,9 @@ class Scan:
         self.angles, self.valid, self.pts = scan_points(
             ranges, angle_min, angle_inc, range_min, range_max)
         r = np.asarray(ranges, dtype=float)
-        # rays with no return reached at least range_max
-        self.ranges = np.where(self.valid, r, range_max)
+        # rays with no return (inf) reached at least range_max; rays with no data (nan,
+        # e.g. ignored because they hit the robot itself) are no evidence either way
+        self.ranges = np.where(self.valid, r, np.where(np.isnan(r), 0.0, range_max))
         self.dirs = np.c_[np.cos(self.angles), np.sin(self.angles)]
         self.range_max = range_max
 
@@ -382,6 +384,9 @@ def main(args=None):
                 self.frame = 'odom'
             self.min_inliers = self.declare_parameter('min_inliers', 12).value
             self.max_violations = self.declare_parameter('max_violations', 2).value
+            # the robot's own finger posts, fingers and a held sphere are in the scan
+            # plane within ~0.8 m: ignore everything that close (they made false fits)
+            self.min_range = self.declare_parameter('min_range', 0.8).value
             self.mount = MountLookup(self)
             # /odom on its own thread, so it is up to date while a scan is being fitted
             self.odom = OdomHistory(self, MutuallyExclusiveCallbackGroup())
@@ -398,7 +403,9 @@ def main(args=None):
                 return
             mount = (tr.translation.x, tr.translation.y,
                      2 * math.atan2(tr.rotation.z, tr.rotation.w))
-            res = detect(msg.ranges, msg.angle_min, msg.angle_increment,
+            ranges = np.asarray(msg.ranges, float)
+            ranges[ranges < self.min_range] = np.nan          # robot parts: no data
+            res = detect(ranges, msg.angle_min, msg.angle_increment,
                          msg.range_min, msg.range_max, self.min_inliers, self.max_violations)
             if res is None:
                 if self.found is not False:

@@ -41,6 +41,8 @@ Safety rules
       move between wide, large and straight (closer, the long fingers would cross).
     * Fingers can only open or hook with the jaws in wide, large or straight.
     * The fingers move to a new setting at 40 deg/s (ramped), not at full speed.
+    * The jaws move at 90 deg/s, and at 15 deg/s when letting go of a gripped object
+      (so it is set down at rest, not flicked).
     * Hooking runs a routine: sweep the large sphere onto the tray (jaws relaxed to
       40 deg), centre it (jaws squeeze / fingers press, three times), hold. The
       finger state reads 'hooking' until it is done, then 'hook'. Letting go relaxes
@@ -111,6 +113,12 @@ FINGER_RATE = math.radians(40.0)       # rad/s: open -> hook takes ~2.5 s
 # of it. Squeezing during the sweep wedged the sphere off centre, and squeezing at
 # release made the jaws spring back and shoot it 1 m out of the jaws.
 LARGE_HOLD = math.radians(140.0)       # 40 deg outward
+# The jaw target also moves ramped: 90 deg/s normally, but only 15 deg/s when letting go
+# of a gripped object. Springing open, the squeezed pads flicked the small sphere
+# forward (it rolled 22 cm), and in the simulation a rolling sphere never stops - it
+# crept back out of the bay. Let go slowly, it is left at rest.
+JAW_RATE = math.radians(90.0)
+JAW_RELEASE_RATE = math.radians(15.0)
 FINGER_TICK = 0.05                     # s, ramp update period
 
 JAW_LIMIT = (0.0, 3.9)                 # must match <limit> in the URDF
@@ -155,6 +163,8 @@ class ArmController(Node):
         # (its joints appear on /joint_states), then after a short delay - a command
         # sent before the robot has spawned is lost.
         self.mode, self.target = 'fold', self.modes['fold']
+        self.jaw_cmd = self.target             # ramped jaw target actually sent
+        self.jaw_rate = JAW_RATE
         self.lift_name, self.lift_target = 'down', 0.0
         self.scoop = 'up'
         self.fingers = 'fold'                  # requested finger setting
@@ -240,6 +250,10 @@ class ArmController(Node):
         clamped = min(max(angle, JAW_LIMIT[0]), JAW_LIMIT[1])
         if clamped != angle:
             self.get_logger().warn(f'Jaw mode "{name}" angle {angle:.3f} clamped to {clamped:.3f}')
+        # slow when easing off a squeeze (leaving 'grip') or opening a cage
+        self.jaw_rate = (JAW_RELEASE_RATE if self.mode == 'grip' or
+                         (self.mode in HOLDING_MODES and name not in HOLDING_MODES)
+                         else JAW_RATE)
         self.mode, self.target = name, clamped
         self.get_logger().info(f'Jaws -> {name} ({180 - math.degrees(clamped):+.0f} deg outward)')
         self.publish_state()
@@ -335,8 +349,14 @@ class ArmController(Node):
         self.finger_goal, self.jaw_override, self.step_left = self.steps.popleft()
 
     def ramp_fingers(self):
-        """20 Hz: move the sent finger target towards the current step's target; once
-        there, hold for the step's time, then start the next step."""
+        """20 Hz: move the sent jaw target towards the jaw goal, and the sent finger
+        target towards the current step's target; once there, hold for the step's
+        time, then start the next step."""
+        jaw_goal = self.jaw_target()
+        if self.jaw_cmd != jaw_goal:
+            step = self.jaw_rate * FINGER_TICK
+            self.jaw_cmd += max(-step, min(step, jaw_goal - self.jaw_cmd))
+            self.send_targets()
         if self.finger_cmd != self.finger_goal:
             step = FINGER_RATE * FINGER_TICK
             self.finger_cmd += max(-step, min(step, self.finger_goal - self.finger_cmd))
@@ -368,7 +388,7 @@ class ArmController(Node):
     # ------------------------------------------------------------------ output
     def send_targets(self):
         """Publish every target (the URDF mirrors the jaws and the fingers)."""
-        jaw = Float64(data=float(self.jaw_target()))
+        jaw = Float64(data=float(self.jaw_cmd))
         self.left_pub.publish(jaw)
         self.right_pub.publish(jaw)
         self.lift_pub.publish(Float64(data=float(self.lift_target)))

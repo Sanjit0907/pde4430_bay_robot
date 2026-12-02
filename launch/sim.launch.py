@@ -5,7 +5,8 @@
     ros2 launch pde4430_bay_robot sim.launch.py render_engine:=ogre2 rviz:=true
 
 Arguments (the first five are passed straight to assessment_bay.launch.py)
-    render_engine   ogre (default, works in VMs/Docker) or ogre2
+    render_engine   ogre2 (default) or ogre (VMs/Docker without a GPU, but then the
+                    LiDAR returns nothing - see README section 8)
     layout          fixed (default) or random object layout
     seed            seed for layout:=random (-1 = new each run)
     spawn_objects   true (default) / false
@@ -58,7 +59,9 @@ def generate_launch_description():
 
     # ---- arguments ----
     world_args = ['render_engine', 'layout', 'seed', 'spawn_objects', 'headless']
-    defaults = {'render_engine': 'ogre', 'layout': 'fixed', 'seed': '-1',
+    # ogre2 by default: with ogre, Gazebo's gpu_lidar returns its minimum range on every
+    # ray (the LiDAR is blind), and the bay detector and the mission need it
+    defaults = {'render_engine': 'ogre2', 'layout': 'fixed', 'seed': '-1',
                 'spawn_objects': 'true', 'headless': 'false'}
     declare = [DeclareLaunchArgument(a, default_value=defaults[a]) for a in world_args]
     declare += [
