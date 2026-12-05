@@ -4,7 +4,7 @@ Coursework for **PDE4430 Mobile Robotics** (Middlesex University Dubai, 2026–2
 
 A differential-drive robot with a low front bumper and a **fold-out gripper on a lift**: two motorised jaws with rubber grip pads, a **scoop tray** (ramp) and two **hook fingers**. It **picks up all three objects**: the small sphere and the cylinder in the jaw pads, the large sphere on the tray, locked there by the fingers. It delivers the large sphere, the small sphere and the upright cylinder of the [`assessment_bay`](https://github.com/sameerkishore/ros2_assessment_world) world through the bay opening, using **physical contact only**. No joints, plugins or services attach objects or set their pose.
 
-> Status: robot design, gripper (jaws, scoop tray, hook fingers) and lift, Gazebo integration, gripper control, scripted delivery trials (all three objects picked up and delivered) and the teleoperation GUI done. Autonomy is in progress on the `autonomy` branch: bay perception (LiDAR + camera) done, mission control not started (section 8).
+> Status: robot design, gripper (jaws, scoop tray, hook fingers) and lift, Gazebo integration, gripper control, scripted delivery trials and the teleoperation GUI done. **Autonomy works:** the robot finds the bay and the three objects with its own LiDAR and camera, picks each one up and leaves it in the bay with no help (section 8). Latest full autonomous run: 3/3 delivered.
 
 ---
 
@@ -110,8 +110,13 @@ pde4430_bay_robot/
 ├── pde4430_bay_robot/teleop_gui.py       teleoperation window: drive, speed limit, jaws, lift
 ├── pde4430_bay_robot/bay_detector.py     LiDAR: finds the bay by fitting its three walls
 ├── pde4430_bay_robot/strip_detector.py   camera: finds the yellow strip at the opening
+├── pde4430_bay_robot/object_detector.py  camera: finds the three objects by colour
+├── pde4430_bay_robot/nav_map.py          LiDAR occupancy map + A* path planner
+├── pde4430_bay_robot/robot_mask.py       which LiDAR points are the robot itself
+├── pde4430_bay_robot/mission.py          the autonomous mission (find, pick up, deliver)
 ├── pde4430_bay_robot/odom_history.py     helpers: sensor mounting + robot pose at a sensor time
-├── launch/perception.launch.py           starts both detectors
+├── launch/autonomy.launch.py             detectors + mission: the full autonomous run
+├── launch/perception.launch.py           the two bay detectors only
 ├── scripts/check_urdf.py            offline URDF checks (tree, inertia, footprint)
 ├── scripts/bay_trials.py            scripted delivery trials (testing only)
 ├── scripts/docker_sim_test.sh       full end-to-end test in Docker
@@ -139,7 +144,14 @@ source install/setup.bash
 ```bash
 ros2 launch pde4430_bay_robot sim.launch.py
 ros2 launch pde4430_bay_robot sim.launch.py layout:=random seed:=42   # other object layouts
-ros2 launch pde4430_bay_robot sim.launch.py render_engine:=ogre2 rviz:=true
+ros2 launch pde4430_bay_robot sim.launch.py rviz:=true
+```
+
+**Autonomous run** (second terminal, once the jaws and tray have unfolded):
+```bash
+ros2 launch pde4430_bay_robot autonomy.launch.py
+ros2 launch pde4430_bay_robot autonomy.launch.py order:=cylinder    # only some objects
+ros2 topic echo /mission/state                                     # what it is doing
 ```
 
 **Teleoperation GUI** (second terminal):
@@ -208,12 +220,18 @@ robot_state_publisher -> /tf (robot links), RViz
 | `/bay_strip/pose` | `geometry_msgs/PoseStamped` | `strip_detector` → | centre of the visible strip, x axis into the bay (base_footprint) |
 | `/bay_strip/length` | `std_msgs/Float32` | `strip_detector` → | visible strip length (~1.0 m = whole strip in view) |
 | `/bay_strip/debug` | `sensor_msgs/Image` | `strip_detector` → | camera image with the detection drawn on it |
+| `/objects/large_sphere`, `/objects/small_sphere`, `/objects/cylinder` | `geometry_msgs/PointStamped` | `object_detector` → `mission` | object centre (odom); z = distance from the robot, negative if the object is cut off by the image edge |
+| `/objects/debug` | `sensor_msgs/Image` | `object_detector` → | camera image with the detections drawn on it |
+| `/mission/state` | `std_msgs/String` (latched) | `mission` → | the current step, in words |
+| `/mission/map` | `nav_msgs/OccupancyGrid` | `mission` → RViz | the LiDAR map it builds (frame `map`) |
+| `/mission/path` | `nav_msgs/Path` | `mission` → RViz | the planned path |
+| `/mission/pose` | `geometry_msgs/PoseStamped` | `mission` → RViz | the robot's corrected pose (frame `map`) |
 
 **Own nodes:**
 
 `teleop_gui` is the operator window (tkinter). It publishes `/cmd_vel` at 10 Hz while a drive button or key is held, scaled by the speed sliders, then sends a few zero commands and goes quiet, so it does not fight other nodes driving the robot. Jaw and lift buttons send requests on `/arm_mode` and `/lift_mode`; the window shows the state `arm_controller` reports back.
 
-`bay_detector` and `strip_detector` find the bay with the robot's own sensors (section 8).
+`bay_detector`, `strip_detector` and `object_detector` find the bay and the objects with the robot's own sensors, and `mission` drives the whole delivery (section 8).
 
 `arm_controller` is the gripper controller. It maps jaw modes, lift heights, tray and finger settings to joint targets. It checks names against fixed lists, clamps targets to the joint limits, and applies the safety rules above (e.g. it refuses to open the jaws or unhook the fingers while an object is lifted). It re-sends targets at 5 Hz so none is lost while the bridge starts, and deploys the jaws and the tray automatically after spawning.
 
@@ -265,20 +283,107 @@ Robot camera views during the trials (from `bay_trials.py`, `SNAPSHOTS=<dir>`):
 
 > The trials use Gazebo ground truth **only to set up and judge** each test, as the brief allows. The robot's own nodes never use object positions.
 
-## 8. Autonomy (in progress, `autonomy` branch)
+## 8. Autonomy
 
-The plan: find the bay with the sensors, then find each object, pick it up or push it, and deliver it, using the manual strategy from section 2. The first part, **finding the bay**, is done. The robot uses two independent sensors, as the brief requires (no ground-truth positions).
+The robot delivers all three objects on its own, using **only its own sensors** (LiDAR, camera, wheel odometry). No ground-truth positions are used, as the brief requires.
 
 ```bash
-ros2 launch pde4430_bay_robot sim.launch.py render_engine:=ogre2
-ros2 launch pde4430_bay_robot perception.launch.py
-ros2 topic echo /bay/opening          # bay opening in odom
-ros2 run rqt_image_view rqt_image_view /bay_strip/debug
+ros2 launch pde4430_bay_robot sim.launch.py
+ros2 launch pde4430_bay_robot autonomy.launch.py        # after the jaws and tray unfold
+ros2 topic echo /mission/state
+ros2 run rqt_image_view rqt_image_view /objects/debug   # optional: what the camera sees
 ```
 
-> **Use `render_engine:=ogre2` for anything that needs the LiDAR.** With the default `ogre` engine, Gazebo's `gpu_lidar` returns its minimum range (0.12 m) on every ray, so the scan is empty. (It is not the LiDAR housing: removing it changes nothing.) The camera works with both.
+In RViz (fixed frame `map`) add `/mission/map`, `/mission/path` and `/mission/pose` to see the map it builds and the route it plans.
 
-### LiDAR: bay detector (`bay_detector`)
+> **The LiDAR needs the `ogre2` render engine** (now the default). With `ogre`, Gazebo's `gpu_lidar` returns its minimum range (0.12 m) on every ray, so the scan is empty. (It is not the LiDAR housing: removing it changes nothing.) The camera works with both.
+
+### 8.1 How it fits together
+
+```
+ /scan ──────────► bay_detector ────► /bay/opening ─────┐
+ /camera/image ──► strip_detector ──► /bay_strip/pose ──┤
+ /camera/image ──► object_detector ─► /objects/<name> ──┼──► mission ──► /cmd_vel
+ /odom, /scan, /joint_states ───────────────────────────┘        └────► /arm_mode /lift_mode
+                                                                         /scoop_mode /finger_mode
+                                                                              │
+                                                                       arm_controller
+```
+
+`autonomy.launch.py` starts the four nodes. The detectors turn raw sensor data into facts ("the bay opening is here", "the cylinder is there"). The **mission** node decides what to do, drives the robot on `/cmd_vel` and works the gripper through `arm_controller`, using the same mode names as the teleop GUI.
+
+### 8.2 Seeing the objects (`object_detector`)
+
+The three objects have strong colours (blue, red, green). Everything else in the arena is grey or white, apart from the robot's own yellow jaws, the yellow strip and the pale-blue start pad, which are much less saturated.
+
+1. Threshold each colour in HSV and take the largest blob.
+2. **Distance:**
+   - **Large sphere: from how wide it looks.** Its top is a pale highlight that the colour threshold misses, so its blob is too short and its centroid misleads (20–70 cm errors). Its left and right edges are always coloured, and its angular width gives the distance: 1–12 cm error up to 4.5 m. If it is partly hidden behind a pillar it looks narrower (so too far), so a width estimate much further than the centroid estimate is thrown away.
+   - **Small sphere and cylinder: from the centroid.** The ray from the camera through the blob's centre meets the plane at the object's centre height (0.10 m, 0.20 m): 1–20 cm error up to 5 m.
+3. **Size check:** the blob's area must roughly match the object's size at that distance. This rejects coloured scraps and mostly-hidden objects.
+4. Convert to the odom frame with the robot's pose **at the image time** (`odom_history.py`), so a sighting can be remembered while driving.
+
+### 8.3 Map, planner and path following (`nav_map.py`, `robot_mask.py`)
+
+- **Map:** there is no prior map. Every scan marks the cells it hits as occupied and the cells its rays pass through as free (a log-odds occupancy grid, 5 cm cells), so things that move fade from the map.
+- **Self-filter:** the scan plane passes through the robot's own jaw-tip posts, the fingers (in every position), the folded tray and a held object. `robot_mask` removes those points first. Mapped, they had boxed the robot in.
+- **Planner:** A* on a 10 cm grid. Obstacles are grown by the robot's size, and cells near obstacles cost extra, so paths keep their distance where there is room. Objects the camera has seen are added as round obstacles (the small sphere is below the LiDAR plane), including the target itself with extra room until the final approach.
+- **Robot size:** travelling, the jaws point straight ahead and the tray is down, so the robot reaches **0.62 m** from its centre, and it is planned at that size. Planned at 0.50 m, it cut the corner of the bay wall while turning away from the bay. The tray caught the wall, the wheels spun on the spot, and odometry lost 110° of heading: from then on the robot looked for the cylinder in the wrong place. If no path exists at full size, it retries at 0.75× before giving up.
+- **Following:** pure pursuit towards a point 0.4 m along the path. It replans when the map shows something new on the path. A close-range LiDAR check stops the robot if something appears right in front (ignoring the object it is driving to).
+
+### 8.4 Knowing where it is: the bay as a landmark
+
+Wheel odometry drifts, worst when a wheel slips. The mission works in its own `map` frame: odometry plus a correction that keeps the bay where it was first seen.
+
+1. **Finding the bay:** only from the camera strip, and only after three matching sightings. (The LiDAR made consistent false fits from some spots; the whole strip in view never has.)
+2. **Refining it:** the first five close LiDAR fits (~1 cm accurate) move the bay estimate.
+3. **Correcting drift:** after that the bay is fixed. Whenever it is seen somewhere else, the difference is the robot's drift, and the correction moves 30 % of the way to cancel it.
+4. **Large drift:** a far-off estimate is ignored, unless the camera sees the whole strip three times in a row at the same new place. Then the correction re-anchors in one step.
+
+`slam_toolbox` was tried instead. In this symmetric arena, with objects being moved, it was up to 1.1 m out (odometry alone: 0.1–0.3 m) and it slowed the simulation, so it was removed.
+
+### 8.5 The mission (`mission.py`), one object at a time
+
+The order is the large sphere first (it ends up against the back wall), then the small sphere and the cylinder, set down in front of it, one each side.
+
+| Step | What happens |
+|---|---|
+| 1. **Look** | Turn on the spot so the camera sweeps round. If the object has not been seen, drive to lookout points round the arena and look again. |
+| 2. **Choose a side** | A point **1.2 m** from the object where the straight run-in and the jaws' sweep are clear of walls, pillars and the other objects, with room to turn. Nearest to the robot's own side. The cylinder sits in a corner (two walls, two pillars), so for the small objects 1.0 and 0.85 m are tried too. Not for the large sphere: its tray reaches 0.62 m ahead. |
+| 3. **Go** | Plan and follow a path there, then face the object. |
+| 4. **Prepare** | Large sphere: tray down, jaws `large`, fingers `open`. Small objects: tray up, jaws `wide`. Facing first, then opening: turning with the jaws out once caught a pillar. |
+| 5. **Approach** | Drive straight at it, steering on the camera, and stop just short (large sphere centre 0.66 m ahead, small objects 0.28 m). The last part uses the last good sighting: close up, small objects drop below the camera's view. |
+| 6. **Grasp and lift** | Large sphere: fingers `hook` (sweep onto the tray, centre, hold). Small objects: `close` then `grip`. Then lift `carry`. |
+| 7. **Check** | Small objects: the jaws stop between 18° and 33° inward on a 0.2 m object (40° = gripped nothing, less = blocked by something else). Large sphere: the camera sees it 0.41 m ahead. Not held: let go, back off and try again. |
+| 8. **Carry** | Plan to a point 1.3 m in front of the opening (offset ±0.25 m for the small objects) and face into the bay. |
+| 9. **Drop** | See below. Then back out and fold for travel. |
+
+**Retries (up to 4 per object):** a failed approach (not where expected, or something in the way) forgets the object's old position, looks round again, and approaches from **another side**. Retrying from the same spot had failed the same way three times. The large sphere is retried from where the robot is: going round it risks clipping it, and a bumped sphere rolls off for good.
+
+**Dropping: everything must be left at rest.** In this simulation a rolling sphere never slows down, and one that bounced off the back wall crept out of the bay again at 2 mm/s.
+
+- **Small sphere / cylinder:** drive in until the object is 0.25 m past the opening, lower it, ease off the squeeze (`grip` → `close`), then open slowly (`straight`) and reverse out. Opening straight from the squeeze flicked the small sphere away.
+- **Large sphere:** at the line-up point, lower it and open the fingers, then reverse slowly so it rolls gently off the tray. Fold the jaws and tray (a narrow robot with a flat pusher), push it at 7 cm/s, then at 1.5 cm/s without steering, and stop 4 cm short of the back wall. It rolls the last bit and stops there. Pressed against the wall, it sprang off and crept out.
+
+### 8.6 Results
+
+| Run | Large sphere | Small sphere | Cylinder |
+|---|---|---|---|
+| First live run (before the fixes below) | in the bay | in the bay | **not delivered**: picked up in an isolated test, but in the full run the robot never found it again after the first two deliveries |
+| Latest full run (fixed layout, headless) | in the bay (+0.20, 2.50) | in the bay (−0.17, 2.35) | in the bay (+0.29, 1.85) |
+
+The latest run took about 13 minutes of simulation time. The robot's position error stayed within 47 cm and 17° throughout (judged against ground truth by the test script only). One rough spot: the first route to the cylinder took about 4 minutes before the robot gave up on it and approached from the other side.
+
+*Problems found and fixed on the way:*
+1. **Robot boxed in by its own fingers:** mapped as obstacles. Fixed by the self-filter.
+2. **Gripped a pillar:** the approach came from wherever the robot happened to be, past a pillar. Fixed by choosing a clear side and the jaw-angle held check.
+3. **Wheel slip and drift:** turning with the jaws out next to a pillar. Fixed by facing before opening, 0.75 m turning room at the approach point, and the bay landmark.
+4. **Cylinder never found again:** the robot was planned smaller than it is, clipped the bay wall when turning away, and lost 110° of heading. Fixed by planning at its real size. In a corner, retrying from the same spot failed three times: fixed by retrying from another side.
+5. **Balls creeping out of the bay:** fixed by the slow, staged release and the slow final push.
+
+### 8.7 Bay detection
+
+#### LiDAR: bay detector (`bay_detector`)
 
 The bay walls are 0.5 m high, so the 0.35 m scan plane sees them. A simple "find a gap" approach fails: from the start pad the LiDAR mostly sees the back wall through the opening, and from the side it sees a single flat wall. So the detector fits a **model of the bay** (three wall rectangles with the sizes from the brief, not its position) to the scan:
 
@@ -289,14 +394,14 @@ The bay walls are 0.5 m high, so the 0.35 m scan plane sees them. A simple "find
 
 The result is converted to the odom frame with the robot's pose **at the scan time**, so the bay's position can be remembered while driving.
 
-### Camera: strip detector (`strip_detector`)
+#### Camera: strip detector (`strip_detector`)
 
 The yellow strip is visual only. The camera finds it by colour, then projects each strip pixel onto the floor using the camera model and its mounting (from TF).
 
 - **The jaws are yellow too** and fill the bottom of every frame. The strip is pure yellow (no blue, saturation ~255), and the jaw paint has some blue (saturation ≤ ~210), so a saturation threshold of 235 separates them.
 - **Resting tilt:** the robot sits about 0.5° nose-down on its casters. That moves a floor point 4 m away by ~25 cm, so the projection corrects for it (`pitch_correction_deg`, calibrated against the known strip position).
 
-### Results
+#### Bay detection results
 
 Offline, on 40 random robot poses around the arena (objects in place), scored against the known layout:
 
@@ -307,16 +412,12 @@ Offline, on 40 random robot poses around the arena (objects in place), scored ag
 
 Most LiDAR misses are views of one bay wall side-on (refused on purpose) or far views with few points. The LiDAR fit takes ~0.5 s, so the bay updates at about 2 Hz.
 
-Live, driving from the start pad (forward 1.3 m, turning ±25°, then reversing), both detectors place the opening at (4.2, 0) in odom within **1 cm** while the odometry is still good. After turning on the spot both drift by the same 8–10 cm, which is wheel odometry error (about 1° of heading), not detector error. The autonomy will re-detect the bay on the way in.
+Live, driving from the start pad (forward 1.3 m, turning ±25°, then reversing), both detectors place the opening at (4.2, 0) in odom within **1 cm** while the odometry is still good. After turning on the spot both drift by the same 8–10 cm, which is wheel odometry error (about 1° of heading), not detector error. The mission uses exactly this to correct its drift (section 8.4).
 
 *Problems found and fixed on the way:*
 1. **TF too slow in Python nodes.** Gazebo's `JointStatePublisher` published joint states every physics step (870 Hz). `robot_state_publisher` turned that into hundreds of `/tf` messages per second, and the Python TF listener lagged ~2 s behind the sensors. Detections were converted with an old robot pose: they looked shifted but not rotated. Fixes: joint states at 50 Hz (`<update_rate>` in the URDF), and the detectors read their fixed sensor mounting from TF once and the robot pose from `/odom` (`odom_history.py`).
 2. **LiDAR blind with `ogre`** (above).
-
-### Next
-
-- Object detection: the cylinder and large sphere in the LiDAR (round clusters of the right radius), the small sphere and colours in the camera.
-- Mission node: a state machine for find object → approach → grip/push → go to the bay (lined up with the opening) → release, re-detecting the bay on the way in.
+3. **False bays from close range.** Near pillars and arena corners a few close points could be fitted as part of a bay. The detector now ignores ranges under 0.8 m (the bay is never that close when it matters), and the mission only *creates* the bay from the camera strip (section 8.4).
 
 ## 9. Running without Ubuntu (browser desktop in Docker)
 

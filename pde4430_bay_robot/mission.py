@@ -16,7 +16,8 @@ wall of the bay, and the two small objects are then set down in front of it, one
 each side):
 
   1. LOOK      turn on the spot to see the bay and the objects; explore if needed
-  2. GO        plan a path to a point 1.1 m short of the object, facing it
+  2. GO        plan a path to a point 1.2 m short of the object (1.0 or 0.85 m for
+               the small objects if no side is clear), facing it
   3. PREPARE   gripper set for the object:
                  large sphere: scoop tray down, jaws 'large', fingers 'open'
                  small sphere / cylinder: scoop tray up, jaws 'wide'
@@ -53,7 +54,6 @@ Publishes   /cmd_vel /arm_mode /lift_mode /scoop_mode /finger_mode
 Parameters
     order (string, default "large_sphere,small_sphere,cylinder")  which objects, in
                   which order (comma-separated)
-    speed (float, default 0.22)   m/s travelling; carrying uses 0.8x
 """
 import math
 import threading
