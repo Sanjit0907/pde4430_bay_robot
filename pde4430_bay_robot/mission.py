@@ -24,7 +24,9 @@ each side):
                it (it must not be bumped: a sphere rolls away)
   5. GRASP     large: fingers 'hook' (sweep it onto the tray, centre it, hold);
                small: jaws 'close' then 'grip'. Then lift 'carry' and check the
-               camera sees it held; if not, let go, back off and try again (3 tries)
+               camera sees it held; if not, let go, back off and try again (4 tries).
+               A failed approach (object not where expected, or something in the
+               way) forgets the stale position, looks round, and tries another side
   6. CARRY     plan a path to a point 1.3 m in front of the bay opening, on its axis
                (offset to one side for the small objects), and face into the bay
   7. DROP      Every object must be left AT REST: in the simulation a rolling sphere
@@ -83,7 +85,11 @@ PUSHER_X = 0.135                      # folded scoop tray face, ahead of the rob
 PRE_GRASP = 1.2                       # m from the object to start the final approach
 PRE_BAY = 1.3                         # m in front of the opening to line up
 # planning radius of the robot by what it is doing (obstacles grown by this much)
-RADIUS = {'travel': 0.50, 'carry_small': 0.45, 'carry_large': 0.62}
+# travel: jaws straight (tips 0.57 m out) and the tray down (0.62 m ahead). Planned
+# at 0.50, the robot leaving the bay cut the corner of its wall, the tray caught it
+# while turning, the wheels spun and odometry lost 110 deg (the cylinder then never
+# showed up where expected). If no path, go_to retries at 0.75 x the radius.
+RADIUS = {'travel': 0.62, 'carry_small': 0.45, 'carry_large': 0.62}
 
 
 def wrap(a):
@@ -508,7 +514,8 @@ class Mission:
         self.gripper('scoop_mode', 'down')
 
     def pick_up(self, name):
-        for attempt in range(1, 4):
+        failed = []                     # directions (from the object) that failed
+        for attempt in range(1, 5):
             if not self.find(name):
                 self.say(f'Cannot find {name}')
                 return False
@@ -516,12 +523,16 @@ class Mission:
             o = self.objects[name]
             x, y, _ = self.pose
             d = math.hypot(o['x'] - x, o['y'] - y)
-            # 2. GO: to PRE_GRASP short of it, from a side with a clear approach
-            if d > PRE_GRASP + 0.3:
-                gx, gy = self.approach_point(name, o)
+            # 2. GO: to PRE_GRASP short of it, from a side with a clear approach (after
+            #    a failed approach, small objects from another side: retrying from the
+            #    same spot failed the same way three times. Not the large sphere: going
+            #    round it risks clipping it, and a bumped sphere rolls off for good)
+            if d > PRE_GRASP + 0.3 or (failed and name != 'large_sphere'):
+                gx, gy = self.approach_point(name, o, failed)
                 self.say(f'{name} (try {attempt}): going to it, {d:.1f} m away')
                 if not self.go_to(gx, gy, RADIUS['travel'], ignore_obj=name):
-                    self.say(f'{name}: could not get there, trying again')
+                    self.say(f'{name}: could not get there, trying another side')
+                    failed.append(math.atan2(gy - o['y'], gx - o['x']))
                     self.look_around(0.5)
                     continue
             # 3. face it with the narrow travel set-up, THEN set the gripper up for it
@@ -539,8 +550,17 @@ class Mission:
                 self.gripper('arm_mode', 'wide')
             # 4. APPROACH
             if not self.approach(name):
-                self.say(f'{name}: lost sight of it, looking again')
+                o = self.objects.get(name, o)
+                x, y, _ = self.pose
+                failed.append(math.atan2(y - o['y'], x - o['x']))
+                self.say(f'{name}: lost sight of it or something in the way - '
+                         'looking again, then trying another side')
                 self.travel_config()
+                if not self.fresh(name, age=5.0):
+                    # its remembered position is wrong (not in view where expected):
+                    # forget it and look round; find() explores if it is not seen
+                    self.objects.pop(name, None)
+                    self.look_around()
                 continue
             # 5. GRASP and lift
             self.say(f'{name}: picking it up')
@@ -569,11 +589,29 @@ class Mission:
             self.look_around(0.25)
         return False
 
-    def approach_point(self, name, o):
+    def approach_point(self, name, o, avoid=()):
         """Pre-grasp point PRE_GRASP from the object, on a side where the straight final
         approach and the jaws' sweep are clear of mapped obstacles and other objects.
         (Coming from wherever the robot happened to be, it once drove into a pillar on
-        the way and closed its jaws round that.) Prefers the robot's own side."""
+        the way and closed its jaws round that.) Prefers the robot's own side.
+        In a corner (the cylinder: two walls and two pillars round it) no side may be
+        clear 1.2 m out: then small objects try closer in (1.0, 0.85 m). Not the large
+        sphere: its tray is down and reaches 0.62 m ahead, too close to the ball.
+        If no side is clear, the robot's own side (going round to the side with the
+        most room once clipped the large sphere on the way, and it rolled off).
+        avoid: directions (rad, from the object) where an approach already failed."""
+        dists = (PRE_GRASP,) if name == 'large_sphere' else (PRE_GRASP, 1.0, 0.85)
+        first = None
+        for dist in dists:
+            p, key = self._approach_point(name, o, dist, avoid)
+            if key[0]:
+                return p
+            first = first or p
+        self.node.get_logger().warn(f'No fully clear side to approach {name} from')
+        return first
+
+    def _approach_point(self, name, o, pre_grasp, avoid):
+        """Best pre-grasp point pre_grasp from the object: ((x, y), key)."""
         occ = self.grid.occupied()
         iy, ix = np.nonzero(occ)
         ox = self.grid.origin + (ix + 0.5) * self.grid.res
@@ -591,13 +629,15 @@ class Mission:
         for k in range(24):
             # 0, +15, -15, +30, -30 ... deg round from the robot's own side
             th = mine + ((k + 1) // 2) * (1 if k % 2 else -1) * math.pi / 12
+            if any(abs(wrap(th - a)) < math.radians(40) for a in avoid):
+                continue
             ux, uy = math.cos(th), math.sin(th)
-            px, py = o['x'] + PRE_GRASP * ux, o['y'] + PRE_GRASP * uy
+            px, py = o['x'] + pre_grasp * ux, o['y'] + pre_grasp * uy
             # distance of every obstacle point from the approach segment (object ->
             # pre-grasp point): must leave room for the robot (0.45) and the jaws'
             # sweep near the object (0.7)
             rx, ry = ox - o['x'], oy - o['y']
-            along = np.clip(rx * ux + ry * uy, 0, PRE_GRASP + 0.4)
+            along = np.clip(rx * ux + ry * uy, 0, pre_grasp + 0.4)
             dist = np.hypot(rx - along * ux, ry - along * uy)
             need = np.where(along < 0.6, 0.70, 0.45)
             clearance = float(np.min(dist - need)) if len(dist) else 1.0
@@ -606,12 +646,13 @@ class Mission:
             # odometry lost 26 deg
             turn = float(np.min(np.hypot(ox - px, oy - py))) - 0.75 if len(ox) else 1.0
             clearance = min(clearance, turn)
-            key = (clearance >= 0, -((k + 1) // 2), clearance)
+            key = (clearance >= 0, -((k + 1) // 2), clearance)   # nearest own side
             if best_key is None or key > best_key:
                 best, best_key = (px, py), key
-        if best_key[0] is False:
-            self.node.get_logger().warn(f'No fully clear side to approach {name} from')
-        return best
+        if best_key is None:                      # every side already failed
+            return (o['x'] + pre_grasp * math.cos(mine),
+                    o['y'] + pre_grasp * math.sin(mine)), (False, 0, -9.0)
+        return best, best_key
 
     def approach(self, name):
         """Face the object and drive straight at it, steering on the camera, until its
