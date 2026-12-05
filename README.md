@@ -8,6 +8,66 @@ A differential-drive robot with a low front bumper and a **fold-out gripper on a
 
 ---
 
+## Quick start: run and watch the simulation
+
+### One-time setup (Ubuntu 24.04)
+
+1. Install **ROS 2 Jazzy** (desktop) and **Gazebo Harmonic** following the official ROS 2 Jazzy install guide, then the extra packages:
+   ```bash
+   sudo apt install ros-jazzy-ros-gz ros-jazzy-joint-state-publisher-gui ros-jazzy-teleop-twist-keyboard ros-jazzy-rqt-image-view python3-tk python3-opencv python3-numpy
+   echo "source /opt/ros/jazzy/setup.bash" >> ~/.bashrc
+   ```
+2. Get the code and build it:
+   ```bash
+   mkdir -p ~/pde4430_ws/src && cd ~/pde4430_ws/src
+   git clone https://github.com/sameerkishore/ros2_assessment_world.git
+   git clone https://github.com/Sanjit0907/pde4430_bay_robot.git
+   cd ~/pde4430_ws && source /opt/ros/jazzy/setup.bash && colcon build --symlink-install
+   ```
+3. To get later changes: `cd ~/pde4430_ws/src/pde4430_bay_robot && git pull`, then build again.
+
+### Every run
+
+Before starting: plug the laptop in, close heavy apps (e.g. the browser) and set `powerprofilesctl set performance`. Run each command in its own terminal.
+
+| Terminal | Command | What happens |
+|---|---|---|
+| 1. World + robot | `cd ~/pde4430_ws && source install/setup.bash && ros2 launch pde4430_bay_robot sim.launch.py` | Gazebo opens with the arena, the three objects and the robot on the start pad. **Wait until the jaws swing out and the tray folds down.** |
+| 2. Autonomy | `cd ~/pde4430_ws && source install/setup.bash && ros2 launch pde4430_bay_robot autonomy.launch.py` | The robot starts on its own. This terminal prints each step. |
+| 3. Progress (optional) | `cd ~/pde4430_ws && source install/setup.bash && ros2 topic echo /mission/state` | Just the current step, in words. |
+
+A full run of all three objects takes about 20–30 minutes on a laptop. For a shorter demo, add `order:=small_sphere` (or any comma-separated list) to the autonomy command.
+
+### Ways to watch it
+
+| What | How |
+|---|---|
+| The 3D simulation | The Gazebo window: scroll to zoom, drag to rotate, Shift+drag to move |
+| What the robot's camera sees, objects boxed | `ros2 run rqt_image_view rqt_image_view /objects/debug` |
+| The map it builds and its planned route | Add `rviz:=true` to the Terminal 1 command. In RViz set **Fixed Frame** to `map`, then **Add → By topic**: `/mission/map`, `/mission/path`, `/mission/pose` |
+
+### Driving it yourself instead
+
+With only Terminal 1 running (no autonomy): `ros2 run pde4430_bay_robot teleop_gui`. Drive with the buttons or W/A/S/D, and use the jaw, lift, tray and finger buttons. Do not run the teleop GUI and the autonomy together: they fight over the robot.
+
+### Stopping and starting again
+
+- **Stop:** Ctrl+C in each terminal, the autonomy (Terminal 2) first.
+- **Run again:** start from Terminal 1. A fresh simulation puts the objects and the robot back. (`ros2 launch assessment_bay spawn_objects.launch.py` resets only the objects; the autonomy also needs the robot on its start pad.)
+
+### If something goes wrong
+
+| Problem | Fix |
+|---|---|
+| `Package 'pde4430_bay_robot' not found` | Run `source install/setup.bash` in that terminal, or the build failed |
+| `/mission/state does not appear to be published` | The autonomy (Terminal 2) is not running yet |
+| The robot never finds anything, or the LiDAR shows nothing | Do not add `render_engine:=ogre`: the LiDAR needs the default `ogre2` |
+| The jaws do not open after spawning | Close everything and start Terminal 1 again |
+| Very slow | Performance mode, close other apps, or add `headless:=true` to Terminal 1 (no Gazebo window) |
+| Two simulations clash | Close all terminals (or `pkill -f "gz sim"`) and start again |
+
+---
+
 ## 1. The task, in numbers
 
 From the `assessment_bay` package:
@@ -127,7 +187,8 @@ pde4430_bay_robot/
 ## 4. Requirements
 
 - Ubuntu 24.04, **ROS 2 Jazzy**, **Gazebo Harmonic**
-- `ros-jazzy-ros-gz`, `ros-jazzy-joint-state-publisher-gui`, `ros-jazzy-teleop-twist-keyboard`
+- `ros-jazzy-ros-gz`, `ros-jazzy-joint-state-publisher-gui`, `ros-jazzy-teleop-twist-keyboard`, `ros-jazzy-rqt-image-view`
+- `python3-tk` (teleop GUI), `python3-opencv`, `python3-numpy` (detectors and planner)
 - The [`assessment_bay`](https://github.com/sameerkishore/ros2_assessment_world) package in the same workspace
 
 ## 5. Build and run
@@ -135,7 +196,7 @@ pde4430_bay_robot/
 ```bash
 mkdir -p ~/pde4430_ws/src && cd ~/pde4430_ws/src
 git clone https://github.com/sameerkishore/ros2_assessment_world.git
-git clone <this-repo-url> pde4430_bay_robot
+git clone https://github.com/Sanjit0907/pde4430_bay_robot.git
 cd ~/pde4430_ws && colcon build --symlink-install
 source install/setup.bash
 ```
